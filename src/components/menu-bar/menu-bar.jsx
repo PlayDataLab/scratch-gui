@@ -16,6 +16,7 @@ import ShareButton from './share-button.jsx';
 import {ComingSoonTooltip} from '../coming-soon/coming-soon.jsx';
 import Divider from '../divider/divider.jsx';
 import SaveStatus from './save-status.jsx';
+import InlineMessages from '../../containers/inline-messages.jsx';
 import ProjectWatcher from '../../containers/project-watcher.jsx';
 import MenuBarMenu from './menu-bar-menu.jsx';
 import {MenuItem, MenuSection} from '../menu/menu.jsx';
@@ -23,13 +24,15 @@ import ProjectTitleInput from './project-title-input.jsx';
 import AuthorInfo from './author-info.jsx';
 import AccountNav from '../../containers/account-nav.jsx';
 import LoginDropdown from './login-dropdown.jsx';
-import SB3Downloader from '../../containers/sb3-downloader.jsx';
+import SB3Downloader, {getProjectFilename} from '../../containers/sb3-downloader.jsx';
+import {projectTitleInitialState} from '../../reducers/project-title';
 import DeletionRestorer from '../../containers/deletion-restorer.jsx';
 import TurboMode from '../../containers/turbo-mode.jsx';
 import MenuBarHOC from '../../containers/menu-bar-hoc.jsx';
 import SettingsMenu from './settings-menu.jsx';
 
-import {openTipsLibrary} from '../../reducers/modals';
+import {openTipsLibrary, openExamplesLibrary} from '../../reducers/modals';
+import {closeAlertWithId, showAlertWithTimeout} from '../../reducers/alerts';
 import {setPlayer} from '../../reducers/mode';
 import {
     isTimeTravel220022BC,
@@ -84,6 +87,7 @@ import dropdownCaret from './dropdown-caret.svg';
 import aboutIcon from './icon--about.svg';
 import fileIcon from './icon--file.svg';
 import editIcon from './icon--edit.svg';
+import examplesIcon from './icon--examples.svg';
 
 import scratchLogo from './playdata-logo.png';
 import ninetiesLogo from './nineties_logo.svg';
@@ -92,12 +96,18 @@ import prehistoricLogo from './prehistoric-logo.svg';
 import oldtimeyLogo from './oldtimey-logo.svg';
 
 import sharedMessages from '../../lib/shared-messages';
+import {saveToDrive, openFromDrive} from '../../lib/google/google-drive-service.js';
 
 const ariaMessages = defineMessages({
     tutorials: {
         id: 'gui.menuBar.tutorialsLibrary',
         defaultMessage: 'Tutorials',
         description: 'accessibility text for the tutorials button'
+    },
+    examples: {
+        id: 'gui.menuBar.examplesLibrary',
+        defaultMessage: 'Examples',
+        description: 'accessibility text for the examples button'
     }
 });
 
@@ -182,7 +192,9 @@ class MenuBar extends React.Component {
             'handleKeyPress',
             'handleRestoreOption',
             'getSaveToComputerHandler',
-            'restoreOptionMessage'
+            'restoreOptionMessage',
+            'handleSaveToDrive',
+            'handleLoadFromDrive'
         ]);
     }
     componentDidMount () {
@@ -190,6 +202,22 @@ class MenuBar extends React.Component {
     }
     componentWillUnmount () {
         document.removeEventListener('keydown', this.handleKeyPress);
+    }
+    handleSaveToDrive () {
+        this.props.onRequestCloseFile();
+        // Reuse Scratch's "Saving project…" / "Project saved." messages.
+        // Same file name as "Save to your computer".
+        const fileName = getProjectFilename(this.props.projectTitle, projectTitleInitialState);
+        saveToDrive(this.props.vm, fileName, {
+            onStarted: this.props.onShowSavingAlert,
+            onSucceeded: this.props.onShowSaveSuccessAlert,
+            onFailed: this.props.onCloseSavingAlert
+        });
+    }
+    handleLoadFromDrive () {
+        this.props.onRequestCloseFile();
+        // Loading itself goes through Scratch's file uploader (confirmation, loading screen, title).
+        openFromDrive(this.props.onStartLoadingFromSource);
     }
     handleClickNew () {
         // if the project is dirty, and user owns the project, we will autosave.
@@ -512,6 +540,22 @@ class MenuBar extends React.Component {
                                             </MenuItem>
                                         )}</SB3Downloader>
                                     </MenuSection>
+                                    <MenuSection>
+                                        <MenuItem onClick={this.handleLoadFromDrive}>
+                                            <FormattedMessage
+                                                defaultMessage="Load from Drive"
+                                                description="Menu bar item for loading a project from Google Drive"
+                                                id="gui.menuBar.loadFromDrive"
+                                            />
+                                        </MenuItem>
+                                        <MenuItem onClick={this.handleSaveToDrive}>
+                                            <FormattedMessage
+                                                defaultMessage="Save to Drive"
+                                                description="Menu bar item for saving a project to Google Drive"
+                                                id="gui.menuBar.saveToDrive"
+                                            />
+                                        </MenuItem>
+                                    </MenuSection>
                                 </MenuBarMenu>
                             </div>
                         )}
@@ -689,6 +733,19 @@ class MenuBar extends React.Component {
                     <Divider className={classNames(styles.divider)} />
                     <div className={styles.fileGroup}>
                         <div
+                            aria-label={this.props.intl.formatMessage(ariaMessages.examples)}
+                            className={classNames(styles.menuBarItem, styles.hoverable)}
+                            onClick={this.props.onOpenExamplesLibrary}
+                        >
+                            <img
+                                className={styles.helpIcon}
+                                src={examplesIcon}
+                            />
+                            <span className={styles.tutorialsLabel}>
+                                <FormattedMessage {...ariaMessages.examples} />
+                            </span>
+                        </div>
+                        <div
                             aria-label={this.props.intl.formatMessage(ariaMessages.tutorials)}
                             className={classNames(styles.menuBarItem, styles.hoverable)}
                             onClick={this.props.onOpenTipLibrary}
@@ -708,9 +765,8 @@ class MenuBar extends React.Component {
                 logged in, and whether a session is available to log in with */}
                 <div className={styles.accountInfoGroup}>
                     <div className={styles.menuBarItem}>
-                        {this.props.canSave && (
-                            <SaveStatus />
-                        )}
+                        {/* Without Scratch's server saving, still show inline messages (e.g. Drive saves) */}
+                        {this.props.canSave ? <SaveStatus /> : <InlineMessages />}
                     </div>
                     {this.props.sessionExists ? (
                         this.props.username ? (
@@ -898,13 +954,17 @@ MenuBar.propTypes = {
     onClickSaveAsCopy: PropTypes.func,
     onClickSettings: PropTypes.func,
     onLogOut: PropTypes.func,
+    onOpenExamplesLibrary: PropTypes.func,
     onOpenRegistration: PropTypes.func,
     onOpenTipLibrary: PropTypes.func,
     onProjectTelemetryEvent: PropTypes.func,
     onRequestCloseAbout: PropTypes.func,
     onRequestCloseAccount: PropTypes.func,
     onRequestCloseEdit: PropTypes.func,
+    onCloseSavingAlert: PropTypes.func,
     onRequestCloseFile: PropTypes.func,
+    onShowSaveSuccessAlert: PropTypes.func,
+    onShowSavingAlert: PropTypes.func,
     onRequestCloseLogin: PropTypes.func,
     onRequestCloseMode: PropTypes.func,
     onRequestCloseSettings: PropTypes.func,
@@ -912,6 +972,7 @@ MenuBar.propTypes = {
     onSeeCommunity: PropTypes.func,
     onSetTimeTravelMode: PropTypes.func,
     onShare: PropTypes.func,
+    onStartLoadingFromSource: PropTypes.func,
     onStartSelectingFileUpload: PropTypes.func,
     onToggleLoginOpen: PropTypes.func,
     projectTitle: PropTypes.string,
@@ -963,6 +1024,10 @@ const mapStateToProps = (state, ownProps) => {
 const mapDispatchToProps = dispatch => ({
     autoUpdateProject: () => dispatch(autoUpdateProject()),
     onOpenTipLibrary: () => dispatch(openTipsLibrary()),
+    onOpenExamplesLibrary: () => dispatch(openExamplesLibrary()),
+    onShowSavingAlert: () => showAlertWithTimeout(dispatch, 'saving'),
+    onShowSaveSuccessAlert: () => showAlertWithTimeout(dispatch, 'saveSuccess'),
+    onCloseSavingAlert: () => dispatch(closeAlertWithId('saving')),
     onClickAccount: () => dispatch(openAccountMenu()),
     onRequestCloseAccount: () => dispatch(closeAccountMenu()),
     onClickFile: () => dispatch(openFileMenu()),
